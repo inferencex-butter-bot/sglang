@@ -91,6 +91,8 @@ sglang serve \
 | Hardware | GPUs | `--cfg-parallel-size` | `--ulysses-degree` | `--tp-size` | Extra server flags |
 | --- | --- | --- | --- | --- | --- |
 | B200 / B300 | 1 | `1` | `1` | `1` | — |
+| GB200 / GB300 (unverified) | 1, 2, 4 | `1`, `2`, `2` | `1`, `1`, `2` | `1` | — |
+| GB200 / GB300 (unverified) | 8 (2 hosts × 4) | `2` | `4` | `1` | See [Two GB200 or GB300 hosts](#two-gb200-or-gb300-hosts) |
 | B200 / B300 / H200 | 2 | `2` | `1` | `1` | — |
 | B200 / B300 / H200 | 4 | `2` | `2` | `1` | — |
 | B200 / B300 / H200 | 8 | `2` | `4` | `1` | — |
@@ -100,6 +102,38 @@ sglang serve \
 - **Online FP8 on Blackwell (`B200` / `B300`, 1, 2, 4, or 8 GPUs):** add `--quantization fp8` to the exact same CFG × Ulysses command above (or select **Online FP8** under **Precision** in the command builder). Online FP8 quantizes DiT linear weights per channel at load with dynamic per-token activations while keeping dense attention kernels and the UMT5 text encoder in BF16 and the VAE in FP32. Keep BF16 and Online FP8 on separate tracks when benchmarking quality versus latency.
 - **Runtime defaults (omitted from the picker and command above):** `Wan2_2_T2V_A14B_Config` defaults `--flow-shift` to `12.0` (`I2V-A14B` and `TI2V-5B` default to `5.0`); `--tp-size 1`, `--encoder-parallel auto`, `--enable-torch-compile false`, and resident DiT (`--dit-cpu-offload false` under `--performance-mode speed`) are also runtime defaults. On `main` / post-`v1.0.1` nightlies, Wan2.2 online FP8 QKV fusion (with the SM100 large-`M` shared-quantization cutoff), B200 (`sm_100`) FlashInfer `cute-dsl` dense BF16 attention hybrid routing, and non-uniform/varlen Ulysses head-group pipelining are all enabled by default without extra flags.
 - `--warmup-resolutions 1280x720`: pre-warms the 720p serving shape at startup instead of the default 480p warmup. On 8×H100 (80 GB), add `--warmup-num-frames 21` so warmup crosses Wan's sharded-decode frame threshold instead of staying at the default 17-frame warmup.
+
+#### Two GB200 or GB300 hosts
+
+GB200 and GB300 compute trays have four GPUs, so eight GPUs need two hosts.
+Keep CFG parallelism as the axis that crosses the hosts: each host runs one CFG
+branch with Ulysses 4 inside it, and the branches combine once per denoising
+step. See [which axes tolerate crossing nodes](/docs/sglang-diffusion/parallelism#which-axes-tolerate-crossing-nodes).
+
+Run the same command on both hosts with the same SGLang revision. Set
+`--node-rank` to `0` on the head host and `1` on the other host, and replace
+`<HEAD_IP>` with an address of the head host that the other host can reach.
+`--num-gpus` is the total across both hosts.
+
+```bash Command
+sglang serve \
+  --model-path Wan-AI/Wan2.2-T2V-A14B-Diffusers \
+  --num-gpus 8 \
+  --nnodes 2 \
+  --node-rank <NODE_RANK> \
+  --dist-init-addr <HEAD_IP>:20000 \
+  --cfg-parallel-size 2 \
+  --ulysses-degree 4 \
+  --tp-size 1 \
+  --encoder-parallel replicate \
+  --warmup-resolutions 1280x720 \
+  --performance-mode speed \
+  --host 0.0.0.0 \
+  --port 30000
+```
+
+Send requests to the head host on port 30000. `--encoder-parallel replicate` keeps the text
+encoder from being split across the hosts.
 
 #### Local AI and workstation GPUs (derived, unverified)
 

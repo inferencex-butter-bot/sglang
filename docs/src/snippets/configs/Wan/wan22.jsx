@@ -1,5 +1,6 @@
 export const config = (() => {
-  const NVIDIA_DATACENTER = ["b200", "b300", "h200", "h100"];
+  const NVIDIA_GRACE = ["gb200", "gb300"];
+  const NVIDIA_DATACENTER = ["b200", "b300", ...NVIDIA_GRACE, "h200", "h100"];
   const NVIDIA_LOCAL_AI = ["rtxpro6000", "dgx-spark", "rtx5090", "rtx4090"];
   const NVIDIA_ALL = [...NVIDIA_DATACENTER, ...NVIDIA_LOCAL_AI];
   const modelOf = (s) =>
@@ -8,12 +9,15 @@ export const config = (() => {
       "i2v-14b": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
       "ti2v-5b": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
     })[s.variant];
-  const nvidiaLayout = (hw, gpus) => {
+  const nvidiaLayout = (hw, gpus, nodes) => {
     if (hw === "h100") {
       if (gpus === 4) return { gpus: 4, cfg: 1, tp: 1, sp: 4, warmupFrames: null };
       if (gpus === 8) return { gpus: 8, cfg: 2, tp: 1, sp: 4, warmupFrames: 21 };
       return null;
     }
+    // GB200 and GB300 hosts have four GPUs; eight GPUs run as two hosts.
+    if (nodes > 1 && gpus !== 8) return null;
+    if (NVIDIA_GRACE.includes(hw) && gpus === 8 && nodes !== 2) return null;
     if (gpus === 1) return { gpus: 1, cfg: 1, tp: 1, sp: 1, warmupFrames: null };
     if (gpus === 2) return { gpus: 2, cfg: 2, tp: 1, sp: 1, warmupFrames: null };
     if (gpus === 4) return { gpus: 4, cfg: 2, tp: 1, sp: 2, warmupFrames: null };
@@ -110,22 +114,26 @@ export const config = (() => {
       tp = 4;
       flags.push("--tp-size 4");
     } else if (nvidia) {
-      const layout = nvidiaLayout(s.hw, requestedGpus);
+      const nodes = Number(s.nodes);
+      const layout = nvidiaLayout(s.hw, requestedGpus * nodes, nodes);
       if (!layout) {
         errors.push(
           s.hw === "h100"
             ? "Single-node resident H100 recipes use 4 or 8 GPUs (80 GB cards need at least 4 GPUs at 720p)."
-            : "Documented NVIDIA single-node recipes use 1, 2, 4, or 8 GPUs.",
+            : NVIDIA_GRACE.includes(s.hw)
+              ? "Documented GB200 and GB300 recipes use 1, 2, or 4 GPUs on one host, or 4 GPUs on each of two hosts."
+              : "Documented NVIDIA single-node recipes use 1, 2, 4, or 8 GPUs.",
         );
       } else {
-        gpus = layout.gpus;
+        gpus = layout.gpus / nodes;
         cfg = layout.cfg;
         tp = layout.tp;
         sp = layout.sp;
-        if (gpus > 1) flags.push("--num-gpus " + gpus);
+        if (layout.gpus > 1) flags.push("--num-gpus " + layout.gpus);
         if (cfg > 1) flags.push("--cfg-parallel-size " + cfg);
         else if (s.hw === "h100" && gpus === 4) flags.push("--cfg-parallel-size 1");
         if (sp > 1) flags.push("--ulysses-degree " + sp);
+        if (nodes > 1) flags.push("--encoder-parallel replicate");
         if (placement === "offload") {
           flags.push("--dit-layerwise-offload true");
         } else {
@@ -254,6 +262,12 @@ export const config = (() => {
       { id: `${hw}-resident-4`, hw, nodes: 1, gpus_per_node: 4, placement: "resident", tp_size: 1, ulysses_degree: 2, ring_degree: 1, default: true, verifiedWhen: nvidiaVerified },
       { id: `${hw}-resident-8`, hw, nodes: 1, gpus_per_node: 8, placement: "resident", tp_size: 1, ulysses_degree: 4, ring_degree: 1, verifiedWhen: nvidiaVerified },
     ]),
+    ...NVIDIA_GRACE.flatMap((hw) => [
+      { id: `${hw}-resident-1-documented`, hw, nodes: 1, gpus_per_node: 1, placement: "resident", tp_size: 1, ulysses_degree: 1, ring_degree: 1, unverified: true },
+      { id: `${hw}-resident-2-documented`, hw, nodes: 1, gpus_per_node: 2, placement: "resident", tp_size: 1, ulysses_degree: 1, ring_degree: 1, unverified: true },
+      { id: `${hw}-resident-4-documented`, hw, nodes: 1, gpus_per_node: 4, placement: "resident", tp_size: 1, ulysses_degree: 2, ring_degree: 1, default: true, unverified: true },
+      { id: `${hw}-cross-node-8-documented`, hw, nodes: 2, gpus_per_node: 4, placement: "resident", tp_size: 1, ulysses_degree: 4, ring_degree: 1, unverified: true },
+    ]),
     { id: "h200-resident-1-documented", hw: "h200", nodes: 1, gpus_per_node: 1, placement: "resident", tp_size: 1, ulysses_degree: 1, ring_degree: 1, unverified: true },
     { id: "h200-resident-2", hw: "h200", nodes: 1, gpus_per_node: 2, placement: "resident", tp_size: 1, ulysses_degree: 1, ring_degree: 1, verifiedWhen: nvidiaVerified },
     { id: "h200-resident-4", hw: "h200", nodes: 1, gpus_per_node: 4, placement: "resident", tp_size: 1, ulysses_degree: 2, ring_degree: 1, default: true, verifiedWhen: nvidiaVerified },
@@ -323,6 +337,8 @@ export const config = (() => {
     supportedHardware: [
       "b200",
       "b300",
+      "gb200",
+      "gb300",
       "h200",
       "h100",
       "rtxpro6000",
@@ -440,7 +456,7 @@ export const config = (() => {
       defaultSelection: defaults,
       resource: {
         limits: {
-          nodes: { min: 1, max: 1 },
+          nodes: { min: 1, max: 2, disabledWhen: (s) => !NVIDIA_GRACE.includes(s.hw), disabledValue: 1 },
           gpus_per_node: { min: 1, max: 8, disabledWhen: (s) => ["xeon", "dgx-spark"].includes(s.hw), disabledValue: 1 },
         },
         verifiedRecipes: [...nvidiaRecipes, ...localAiDocumentedRecipes, ...otherDocumentedRecipes],
@@ -449,7 +465,9 @@ export const config = (() => {
           const p = plan(s);
           const errors = [...(p.errors || [])];
           if (!config.supportedHardware.includes(s.hw)) errors.push("Choose a listed hardware platform.");
-          if (Number(s.nodes) !== 1) errors.push("This recipe covers one node.");
+          if (NVIDIA_GRACE.includes(s.hw)) {
+            if (![1, 2].includes(Number(s.nodes))) errors.push("This recipe covers one or two nodes.");
+          } else if (Number(s.nodes) !== 1) errors.push("This recipe covers one node.");
           const count = Number(s.gpus_per_node);
           if (!Number.isInteger(count) || count < 1 || count > 8)
             errors.push("Choose an integer GPU count within the documented limits.");
@@ -509,7 +527,7 @@ export const config = (() => {
         }
         return {
           match: { hw: s.hw },
-          nnodes: 1,
+          nnodes: Number(s.nodes),
           verified,
           verificationStatus: verified ? "verified" : "unverified",
           flags,
@@ -561,7 +579,7 @@ export const config = (() => {
           ) +
           "'",
       ].join(" \\\n  "),
-    runModes: (s) => (NVIDIA_DATACENTER.includes(s.hw) ? ["docker", "python"] : ["python"]),
+    runModes: (s) => (NVIDIA_DATACENTER.includes(s.hw) && !NVIDIA_GRACE.includes(s.hw) ? ["docker", "python"] : ["python"]),
     dockerImages: {
       b200: "lmsysorg/sglang:v1.0.1",
       b300: "lmsysorg/sglang:v1.0.1",

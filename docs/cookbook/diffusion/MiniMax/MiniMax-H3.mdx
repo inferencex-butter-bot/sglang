@@ -113,6 +113,39 @@ Set the same reachable **Head address** on both hosts and use node ranks 0 and
 1. Run the generated command once per host, with the same SGLang revision and
 dependencies. Let `sglang serve` resolve and download the selected weights.
 
+To keep Ring at 1, you can instead run Ulysses 8 over both hosts. The command
+builder accepts this as a manual topology, but it does not add
+`--encoder-parallel replicate` or the environment variable below. Run this
+command once per host, with `--node-rank` set to `0` on the head host and `1` on
+the other. Replace `<HEAD_IP>` with an address of the head host that the other
+host can reach:
+
+```bash 2 hosts × 4 GPUs, Ulysses 8
+SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS=0 \
+sglang serve \
+  --model-path MiniMaxAI/MiniMax-H3 \
+  --model-variant fl2va \
+  --num-gpus 8 \
+  --nnodes 2 \
+  --node-rank <NODE_RANK> \
+  --dist-init-addr <HEAD_IP>:20000 \
+  --ulysses-degree 8 \
+  --tp-size 1 \
+  --encoder-parallel replicate \
+  --warmup-resolutions 1344x768 \
+  --performance-mode speed \
+  --host 0.0.0.0 \
+  --port 30010
+```
+
+Send requests to the head host on port 30010.
+
+This layout is **Unverified**. It sends the Ulysses all-to-all over the network
+between the hosts, so compare it with Ulysses4 × Ring2 on your fabric. The
+pipelined exchange needs all Ulysses ranks on one host;
+`SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS=0` selects the sequential exchange
+directly.
+
 GB200 is a **derived, unverified recipe**, not a measured GB300-equivalent
 performance claim. Keep the native precision and platform-default attention
 for the baseline; the B200/B300 quantization measurements and H200 Cache-DiT
@@ -1839,7 +1872,7 @@ the configurations with collected measurements:
 | --- | --- | --- |
 | B300 | 8× Ulysses8 resident | 8× FSDP + Ulysses8; the 8-GPU sweep is not a minimum-GPU claim. |
 | B200 | 8× Ulysses8 resident | 4× FSDP + Ulysses4 |
-| GB300 | 4× Ulysses4 resident (FL2VA T2VA) | 2 nodes × 4× Ulysses4×Ring2 is unverified. |
+| GB300 | 4× Ulysses4 resident (FL2VA T2VA) | 2 nodes × 4× Ulysses4×Ring2 and 2 nodes × 4× Ulysses8 are unverified. |
 | GB200 | 4× Ulysses4 resident, derived/unverified | No performance measurements. |
 | H200 | 4× Ulysses4 resident | 4× FSDP + Ulysses4; 4× TP2 + Ulysses2; 2 nodes × 8× Ulysses8×Ring2 cross-node |
 | H100 | 4× TP2 + Ulysses2 resident | 4× TP4 + Ulysses1; 4× FSDP + Ulysses4 |
